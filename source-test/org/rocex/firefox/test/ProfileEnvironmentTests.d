@@ -95,3 +95,59 @@ unittest
         enforce(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
     }
 }
+
+// 显式 -profile 时保持配置目录变量原值，仅更新不随配置变化的系统数据目录。
+unittest
+{
+    auto names = ["XRE_PROFILE_PATH"w, "XRE_PROFILE_LOCAL_PATH"w, "MOZ_APP_DATA"w, "MOZ_LOCAL_APP_DATA"w];
+    EnvironmentVariableSnapshot[] saved;
+    foreach(name; names)
+    {
+        saved ~= EnvironmentVariableSnapshot(name);
+    }
+
+    scope(exit)
+    {
+        foreach(ref value; saved)
+        {
+            value.restore();
+        }
+    }
+
+    enforce(putText(profilePath.ptr, "C:\\便携测试根"w.ptr));
+    enforce(prepareAuxiliaryPaths());
+    // 模拟重启流程遗留在环境中的配置目录。
+    foreach(name; names[0 .. 2])
+    {
+        enforce(SetEnvironmentVariableW(name.ptr, "C:\\命令行配置"w.ptr) != 0);
+    }
+
+    enforce(setProfileEnvironment(true));
+    wchar[32768] result = 0;
+
+    foreach(name; names[0 .. 2])
+    {
+        enforce(GetEnvironmentVariableW(name.ptr, result.ptr, result.length) > 0);
+        enforce(lstrcmpiW(result.ptr, "C:\\命令行配置"w.ptr) == 0, "显式 -profile 时不得改写配置目录变量");
+    }
+
+    const(wchar)*[2] expected = [metadataPath.ptr, cachePath.ptr];
+
+    foreach(index, name; names[2 .. $])
+    {
+        enforce(GetEnvironmentVariableW(name.ptr, result.ptr, result.length) > 0);
+        enforce(lstrcmpiW(result.ptr, expected[index]) == 0);
+    }
+
+    // 工具箱启动器会移除两个变量；便携模块不能将它们重新创建。
+    foreach(name; names[0 .. 2])
+    {
+        enforce(SetEnvironmentVariableW(name.ptr, null) != 0);
+    }
+    enforce(setProfileEnvironment(true));
+    foreach(name; names[0 .. 2])
+    {
+        enforce(GetEnvironmentVariableW(name.ptr, result.ptr, result.length) == 0);
+        enforce(GetLastError() == ERROR_ENVVAR_NOT_FOUND);
+    }
+}

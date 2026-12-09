@@ -124,6 +124,19 @@ r.open('GET','/proof',false);r.send();}catch(e){document.querySelector('#result'
     }
 }
 
+// 文件可能正在写入，暂时不可读时视为不包含目标文本。
+bool containsText(string path, string needle)
+{
+    try
+    {
+        return readText(path).indexOf(needle) >= 0;
+    }
+    catch(Exception)
+    {
+        return false;
+    }
+}
+
 // 复制程序文件而非用户数据；源目录不写入、不运行现有代理。
 void copyBrowser(string source, string destination)
 {
@@ -147,51 +160,17 @@ void copyBrowser(string source, string destination)
     }
 }
 
-// Windows Job 仅管理新启动的测试树；失败或超时不杀用户已运行的 Firefox。
+// 等待隔离 Firefox 退出并返回退出码；超时只终止其独立进程树。
 DWORD launchBrowser(string executable, string arguments, string workingDirectory)
 {
-    HANDLE job = CreateJobObjectW(null, null);
-    enforce(job !is null, "无法创建隔离进程作业");
+    PROCESS_INFORMATION process;
+    HANDLE job = startBrowser(executable, arguments, workingDirectory, "browser-output.log", process);
     scope(exit)
     {
         CloseHandle(job);
-    }
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-    limits.BasicLimitInformation.LimitFlags = jobKillOnClose;
-    enforce(SetInformationJobObject(job, jobExtendedLimitInformation, &limits, limits.sizeof) != 0);
-    STARTUPINFOW startup;
-    startup.cb = startup.sizeof;
-    SECURITY_ATTRIBUTES attributes;
-    attributes.nLength = attributes.sizeof;
-    attributes.bInheritHandle = TRUE;
-    auto outputPath = toUTF16(buildPath(workingDirectory, "browser-output.log") ~ "\0");
-    auto output = CreateFileW(outputPath.ptr, GENERIC_WRITE, FILE_SHARE_READ, &attributes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
-    enforce(output != INVALID_HANDLE_VALUE, "无法创建浏览器诊断日志");
-    scope(exit)
-    {
-        CloseHandle(output);
-    }
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdOutput = output;
-    startup.hStdError = output;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION process;
-    auto command = toUTF16('"' ~ executable ~ "\" " ~ arguments ~ "\0").dup;
-    auto directory = toUTF16(workingDirectory ~ "\0");
-    enforce(CreateProcessW(null, command.ptr, null, null, TRUE, CREATE_SUSPENDED, null, directory.ptr, &startup, &process) != 0,
-        "Firefox 创建失败：" ~ GetLastError().to!string);
-    scope(exit)
-    {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     }
-    if(!AssignProcessToJobObject(job, process.hProcess))
-    {
-        TerminateProcess(process.hProcess, 1);
-        throw new Exception("无法将测试 Firefox 加入独立作业");
-    }
-
-    ResumeThread(process.hThread);
     DWORD waitResult = WaitForSingleObject(process.hProcess, browserTimeoutMilliseconds);
     if(waitResult != WAIT_OBJECT_0)
     {
@@ -203,6 +182,89 @@ DWORD launchBrowser(string executable, string arguments, string workingDirectory
     DWORD exitCode;
     enforce(GetExitCodeProcess(process.hProcess, &exitCode) != 0);
     return exitCode;
+}
+
+// Windows Job 仅管理新启动的测试树；失败或超时不杀用户已运行的 Firefox。
+// 返回作业句柄，调用方关闭句柄即结束其进程树。
+HANDLE startBrowser(string executable, string arguments, string workingDirectory, string logName, out PROCESS_INFORMATION process)
+{
+    HANDLE job = CreateJobObjectW(null, null);
+    enforce(job !is null, "无法创建隔离进程作业");
+    scope(failure)
+    {
+        CloseHandle(job);
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    limits.BasicLimitInformation.LimitFlags = jobKillOnClose;
+    enforce(SetInformationJobObject(job, jobExtendedLimitInformation, &limits, limits.sizeof) != 0);
+    STARTUPINFOW startup;
+    startup.cb = startup.sizeof;
+    SECURITY_ATTRIBUTES attributes;
+    attributes.nLength = attributes.sizeof;
+    attributes.bInheritHandle = TRUE;
+    auto outputPath = toUTF16(buildPath(workingDirectory, logName) ~ "\0");
+    auto output = CreateFileW(outputPath.ptr, GENERIC_WRITE, FILE_SHARE_READ, &attributes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+    enforce(output != INVALID_HANDLE_VALUE, "无法创建浏览器诊断日志");
+    scope(exit)
+    {
+        CloseHandle(output);
+    }
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = output;
+    startup.hStdError = output;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    auto command = toUTF16('"' ~ executable ~ "\" " ~ arguments ~ "\0").dup;
+    auto directory = toUTF16(workingDirectory ~ "\0");
+    enforce(CreateProcessW(null, command.ptr, null, null, TRUE, CREATE_SUSPENDED, null, directory.ptr, &startup, &process) != 0,
+        "Firefox 创建失败：" ~ GetLastError().to!string);
+    scope(failure)
+    {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    if(!AssignProcessToJobObject(job, process.hProcess))
+    {
+        TerminateProcess(process.hProcess, 1);
+        throw new Exception("无法将测试 Firefox 加入独立作业");
+    }
+
+    ResumeThread(process.hThread);
+    return job;
+}
+
+// 浏览器工具箱以 -profile 启动独立进程并依赖连接端口；便携配置不得把它改回主配置。
+void verifyBrowserToolbox(string application, string root)
+{
+    write(buildPath(root, "Data", "user.js"), "user_pref(\"devtools.chrome.enabled\", true);\nuser_pref(\"devtools.debugger.remote-enabled\", true);\n");
+    PROCESS_INFORMATION process;
+    HANDLE job = startBrowser(buildPath(application, "firefox.exe"), "-no-remote -headless -jsdebugger", root, "toolbox-output.log", process);
+    scope(exit)
+    {
+        CloseHandle(job);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+
+    // 工具箱窗口启动时写入这组偏好；它出现在哪个配置目录，窗口就运行在哪个进程。
+    string marker = "devtools.inspector.showUserAgentStyles";
+    string toolboxPrefs = buildPath(root, "Data", "chrome_debugger_profile", "prefs.js");
+    string mainPrefs = buildPath(root, "Data", "prefs.js");
+    DWORD started = GetTickCount();
+    bool toolboxOpened, mainOpened;
+
+    while(GetTickCount() - started < browserTimeoutMilliseconds && !toolboxOpened && !mainOpened)
+    {
+        Sleep(500);
+        toolboxOpened = containsText(toolboxPrefs, marker);
+        mainOpened = containsText(mainPrefs, marker);
+    }
+
+    string report = "独立工具箱配置含工具箱偏好=" ~ toolboxOpened.to!string ~ "\n主配置含工具箱偏好=" ~ mainOpened.to!string ~ "\n";
+    write(buildPath(root, "toolbox-report.txt"), report);
+    writeln(report);
+    enforce(!mainOpened, "浏览器工具箱被转发到主浏览器进程，因缺少连接端口而无法打开");
+    enforce(toolboxOpened, "浏览器工具箱未在独立配置目录中启动");
+    writeln("真实 Firefox 浏览器工具箱独立进程验证通过。");
 }
 
 // 用独立程序副本和新配置验证网页，不关闭沙箱。
@@ -227,8 +289,26 @@ unittest
         server.close();
     }
     string screenshot = buildPath(root, "page.png");
-    // 命令行 profile 仅作隔离保险，代理未加载时也不会使用用户现有配置。
-    string arguments = "-no-remote -headless -profile \"" ~ buildPath(root, "Data") ~ "\"";
+    // 环境变量配置目录仅作隔离保险，代理未加载时也不会使用用户现有配置；
+    // 显式 -profile 会被 Firefox 采用并改变便携映射，不能再作为隔离手段。
+    auto savedEnvironment = environment.toAA();
+    scope(exit)
+    {
+        foreach(name; ["XRE_PROFILE_PATH", "XRE_PROFILE_LOCAL_PATH"])
+        {
+            if(auto value = name in savedEnvironment)
+            {
+                environment[name] = *value;
+            }
+            else
+            {
+                environment.remove(name);
+            }
+        }
+    }
+    environment["XRE_PROFILE_PATH"] = buildPath(root, "Data");
+    environment["XRE_PROFILE_LOCAL_PATH"] = buildPath(root, "Data");
+    string arguments = "-no-remote -headless";
 
     arguments ~= " --window-size 1000,650 --screenshot \"" ~ screenshot ~ "\" http://127.0.0.1:" ~ server.port.to!string ~ "/";
     writeln("隔离浏览器测试目录：", root);
@@ -271,4 +351,5 @@ unittest
     write(buildPath(root, "directory-report.txt"), report);
     writeln(report);
     writeln("真实 Firefox 页面、JavaScript HTTP 请求、截图验证通过：", screenshot);
+    verifyBrowserToolbox(application, root);
 }

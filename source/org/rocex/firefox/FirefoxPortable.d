@@ -143,7 +143,7 @@ bool configurePortable(HINSTANCE moduleHandle) nothrow @nogc
     {
         return failStart("PortableDataPath 无效或过长。"w.ptr);
     }
-    if(!setProfileEnvironment())
+    if(!setProfileEnvironment(hasCommandLineProfile()))
     {
         return failStart("无法设置 Firefox 便携环境。"w.ptr);
     }
@@ -339,6 +339,12 @@ bool hasArgument(const(wchar)* wanted, const(wchar)* commandLine = null) nothrow
     }
 
     return false;
+}
+
+// 识别显式 -profile 参数；-P 和 ProfileManager 不属于目录指定。
+bool hasCommandLineProfile(const(wchar)* commandLine = null) nothrow @nogc
+{
+    return hasArgument("-profile"w.ptr, commandLine) || hasArgument("--profile"w.ptr, commandLine);
 }
 
 // 识别 contentproc 参数；后台任务不属于内容进程。
@@ -546,14 +552,20 @@ bool resolvePath(const(wchar)* value, wchar* output) nothrow @nogc
     return true;
 }
 
-// 设置 XRE/MOZ 变量，保持 Windows 通用目录环境不变。
-bool setProfileEnvironment() nothrow @nogc
+/* 设置 XRE/MOZ 变量，保持 Windows 通用目录环境不变。
+   XRE 让 XRE_PROFILE_PATH 优先于命令行 -profile；显式指定配置目录的进程不注入这两个变量，
+   否则浏览器工具箱等子进程会改用主配置，命令行被转发到主进程后因缺少连接端口而失败。 */
+bool setProfileEnvironment(bool commandLineProfile = false) nothrow @nogc
 {
     const(wchar)*[4] names = ["XRE_PROFILE_PATH"w.ptr, "XRE_PROFILE_LOCAL_PATH"w.ptr, "MOZ_APP_DATA"w.ptr, "MOZ_LOCAL_APP_DATA"w.ptr];
     const(wchar)*[4] paths = [profilePath.ptr, cachePath.ptr, metadataPath.ptr, cachePath.ptr];
 
     foreach(index; 0 .. names.length)
     {
+        if(commandLineProfile && index < 2)
+        {
+            continue;
+        }
         if(!SetEnvironmentVariableW(names[index], paths[index]))
         {
             return false;

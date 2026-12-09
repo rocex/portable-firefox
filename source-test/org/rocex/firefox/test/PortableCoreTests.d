@@ -117,7 +117,7 @@ unittest
     enforce(!decodeIni(iniCapacity + 1));
 }
 
-// 路径派生和内容进程参数识别；不访问 UNC 网络共享。
+// 路径派生、内容进程和显式配置参数识别；不访问 UNC 网络共享。
 unittest
 {
     enforce(isContentProcess("firefox.exe -contentproc"w.ptr));
@@ -133,6 +133,16 @@ unittest
     enforce(!isContentProcess(`firefox.exe "-contentproc\\"`w.ptr));
     enforce(!isContentProcess(`firefox.exe -contentproc\`w.ptr));
     enforce(isContentProcess(`firefox.exe "text\" -contentproc" --contentproc`w.ptr));
+
+    enforce(hasCommandLineProfile(
+            `firefox.exe -foreground -profile "D:\配置\chrome_debugger_profile" -chrome chrome://devtools/content/framework/browser-toolbox/window.html`w.ptr));
+    enforce(hasCommandLineProfile("firefox.exe --profile=C:\\配置目录"w.ptr));
+    enforce(hasCommandLineProfile("firefox.exe \"text\" -profile"w.ptr));
+    enforce(!hasCommandLineProfile("firefox.exe"w.ptr));
+    enforce(!hasCommandLineProfile("firefox.exe -P default-release"w.ptr));
+    enforce(!hasCommandLineProfile("firefox.exe -ProfileManager"w.ptr));
+    enforce(!hasCommandLineProfile(`firefox.exe "-profile\"`w.ptr));
+    enforce(!hasCommandLineProfile("firefox.exe \"text -profile\""w.ptr));
 
     enforce(putText(basePath.ptr, "C:\\便携 测试\\App\\"w.ptr));
     parseText("");

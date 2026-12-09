@@ -63,6 +63,8 @@ Firefox/
 
 仅设置 `XRE_PROFILE_PATH`、`XRE_PROFILE_LOCAL_PATH`、`MOZ_APP_DATA`、`MOZ_LOCAL_APP_DATA`；通用 `APPDATA`、`LOCALAPPDATA`、`ProgramData` 保持原值。修改配置后须完全退出 Firefox 再启动。
 
+命令行带 `-profile`／`--profile` 时不注入两个 `XRE_PROFILE_*` 变量，保留 Firefox 自己的配置目录选择，避免浏览器工具箱的独立配置被改回主配置。此时配置及其本地缓存由 Firefox 决定，其他便携系统目录映射仍生效；已有的 `XRE_PROFILE_*` 环境变量保持不变。
+
 ## 实现与边界
 
 - 转发系统 `version.dll` 的 17 个接口。
@@ -71,7 +73,7 @@ Firefox/
 - 带 `-contentproc`／`--contentproc` 的进程只转发版本接口，不初始化目录 Hook。
 - 不覆盖其他 Shell 目录 API、非核心模块、提前缓存的指针或独立更新／崩溃辅助程序；不保证零系统痕迹。
 - 代理未被加载时无法强制便携；主进程 DLL 初始化仍受加载器锁约束。
-- 已验证本地 x64 Firefox 160 beta 的页面流程，不承诺所有版本和功能；不关闭沙箱或系统防护。
+- 已验证本地 x64 Firefox 162 的页面和浏览器工具箱流程，不承诺所有版本和功能；不关闭沙箱或系统防护。
 
 ## 测试
 
@@ -111,7 +113,7 @@ dub test --compiler=dmd --arch=x86
 dub test --config=firefox-test --compiler=ldc2 --arch=x86_64
 ```
 
-此配置构建 x64 DLL，并使用隔离程序副本和全新数据目录验证页面、JavaScript HTTP 请求及截图。需要可用磁盘空间和回环端口；缺 Firefox 时明确失败，不自动下载或跳过。
+此配置构建 x64 DLL，并使用隔离程序副本和全新数据目录验证页面、JavaScript HTTP 请求、截图，以及浏览器工具箱在独立配置中的启动。需要可用磁盘空间和回环端口；缺 Firefox 时明确失败，不自动下载或跳过。
 
 测试副本和证据保存在 `build/browser-*`。不复制原 data、profile、INI 或代理 DLL，不修改原浏览器配置；超时只清理测试进程树。控制台输出 Unicode，文件和管道使用 UTF-8。
 
